@@ -254,6 +254,78 @@ describe('RabbitMQClient', () => {
     })
   })
 
+  describe('isConsuming()', () => {
+    it('should return false before init', () => {
+      expect(client.isConsuming()).toBe(false)
+    })
+
+    it('should return true once every subscription has a consumer', async () => {
+      await client.init()
+      await client.subscribe('ex', 'key', 'queue', vi.fn())
+      expect(client.isConsuming()).toBe(true)
+    })
+
+    it('should return false while a cancelled consumer waits to be restored', async () => {
+      const deliver = setupConsumeCapture()
+      await client.init()
+      await client.subscribe('ex', 'key', 'queue', vi.fn())
+
+      deliver(null)
+      expect(client.isConnected()).toBe(true)
+      expect(client.isConsuming()).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(10)
+      expect(client.isConsuming()).toBe(true)
+    })
+
+    it('should return false while a subscription fails to restore after a reconnect', async () => {
+      await client.init()
+      await client.subscribe('ex', 'key', 'queue', vi.fn())
+      const connectionCloseHandler = mockConnection.on.mock.calls.find(
+        (call: unknown[]) => call[0] === 'close',
+      )![1] as () => void
+      mockChannel.consume.mockRejectedValueOnce(new Error('consume failed'))
+
+      connectionCloseHandler()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(client.isConnected()).toBe(true)
+      expect(client.isConsuming()).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(10)
+      expect(client.isConsuming()).toBe(true)
+    })
+
+    it('should ignore an unsubscribed queue', async () => {
+      const deliver = setupConsumeCapture()
+      await client.init()
+      await client.subscribe('ex', 'key', 'queue', vi.fn())
+
+      deliver(null)
+      await client.unsubscribe('queue')
+      expect(client.isConsuming()).toBe(true)
+    })
+
+    it('should return false when only one of several consumers is cancelled', async () => {
+      const callbacks = new Map<string, (msg: unknown) => void>()
+      mockChannel.consume.mockImplementation(((queue: string, fn: (msg: unknown) => void) => {
+        callbacks.set(queue, fn)
+        return Promise.resolve({ consumerTag: `tag-${queue}` })
+      }) as typeof mockChannel.consume)
+      await client.init()
+      await client.subscribe('ex', 'a', 'queue-a', vi.fn())
+      await client.subscribe('ex', 'b', 'queue-b', vi.fn())
+
+      callbacks.get('queue-b')!(null)
+
+      expect(client.isConsuming()).toBe(false)
+    })
+
+    it('should return true when connected with no subscription', async () => {
+      await client.init()
+      expect(client.isConsuming()).toBe(true)
+    })
+  })
+
   describe('publish()', () => {
     beforeEach(async () => {
       await client.init()

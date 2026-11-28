@@ -225,6 +225,17 @@ export class RabbitMQClient {
   }
 
   /**
+   * Returns whether the client is connected and every subscription has a
+   * consumer. False while a subscription waits to be restored after a
+   * reconnect or a broker cancel, so a liveness probe can tell a client that
+   * stays connected but no longer consumes. True when connected with no
+   * subscription.
+   */
+  isConsuming(): boolean {
+    return this.connected && this.subscriptions.every((sub) => this.consumerTags.has(sub.queue))
+  }
+
+  /**
    * Publishes a JSON message to a topic exchange with publisher confirms, or
    * straight to a queue through the default exchange (`''`, routing key = queue name).
    * Retries with exponential backoff (capped at 60 s), forcing a reconnect

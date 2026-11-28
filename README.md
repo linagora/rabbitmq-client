@@ -196,6 +196,8 @@ await client.close(false)
 const healthy = await client.checkHealth()
 ```
 
+`isConsuming()` says whether the client is connected and every subscription has a consumer. It turns false while a subscription waits to be restored, so a liveness probe that fails after it stays false for a while catches a client that no longer consumes. With no subscription, it is true as soon as the client is connected.
+
 ## Hooks
 
 Optional callbacks for wiring metrics, tracing, or alerting. Hook errors are swallowed so they never break message flow.
