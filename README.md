@@ -87,6 +87,12 @@ try {
 }
 ```
 
+While the broker is down, `publish` waits for the reconnect without end. Pass a `signal` to give up instead: once it aborts, `publish` rejects with the signal's reason and never sends nor retries the message. A message already sent may still reach the broker.
+
+```typescript
+await client.publish('drive', 'drive.ensure', command, { signal: AbortSignal.timeout(10_000) })
+```
+
 ### Subscribing
 
 Each call to `subscribe` wires up the DLQ plumbing for you:
