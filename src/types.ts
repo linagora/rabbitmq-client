@@ -140,6 +140,12 @@ export interface PublishOptions {
    * no queue, instead of resolving on the confirm. Not retried.
    */
   mandatory?: boolean
+  /**
+   * Gives up the publish once aborted: rejects with the signal's reason, stops
+   * waiting for a reconnect, the exchange or the confirm, and never sends nor
+   * retries after. A message sent before the abort may still reach the broker.
+   */
+  signal?: AbortSignal
 }
 
 /** JSON-serializable message payload */

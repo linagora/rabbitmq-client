@@ -35,6 +35,20 @@ function backoff(baseDelay: number, attempt: number, maxDelay: number): number {
   return Math.min(baseDelay * Math.pow(2, attempt - 1), maxDelay)
 }
 
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise
+  return new Promise<T>((resolve, reject) => {
+    if (signal.aborted) {
+      promise.catch(() => undefined)
+      reject(signal.reason)
+      return
+    }
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+  })
+}
+
 /** A `mandatory` publish the broker could route to no queue. */
 export class UnroutableMessageError extends Error {
   constructor(
@@ -254,11 +268,12 @@ export class RabbitMQClient {
     // Taken once, not per attempt: a retried publish must not look newer than
     // a message published after it succeeded.
     const timestamp = Math.floor(Date.now() / 1000)
+    const signal = options?.signal
 
     while (attempts < maxAttempts) {
       try {
         if (!this.connected) {
-          await this.reconnectWithRetry()
+          await untilAborted(this.reconnectWithRetry(), signal)
         }
 
         if (!this.channel) {
@@ -268,10 +283,11 @@ export class RabbitMQClient {
         // The default exchange ('') always exists and the broker refuses to
         // declare it, so publishing straight to a queue skips the assertion.
         if (exchange !== '' && !this.assertedExchanges.has(exchange)) {
-          await this.channel.assertExchange(exchange, 'topic', { durable: true })
+          await untilAborted(this.channel.assertExchange(exchange, 'topic', { durable: true }), signal)
           this.assertedExchanges.add(exchange)
         }
 
+        signal?.throwIfAborted()
         const channel = this.channel
         const returnWaiters = this.returnWaiters
         // The broker sends basic.return before the confirm of the same message,
@@ -300,7 +316,7 @@ export class RabbitMQClient {
             mandatory: options?.mandatory,
           })
 
-          await channel.waitForConfirms()
+          await untilAborted(channel.waitForConfirms(), signal)
         } finally {
           returnWaiters.delete(onReturn)
         }
@@ -320,6 +336,8 @@ export class RabbitMQClient {
 
         return
       } catch (error) {
+        // Before marking the client disconnected: an abort says nothing of the connection.
+        if (signal?.aborted) throw signal.reason
         // The broker answered, and the same routing would fail the same way.
         if (error instanceof UnroutableMessageError) {
           this.logger.warn('Published message was unroutable', { exchange, routingKey })
@@ -340,7 +358,7 @@ export class RabbitMQClient {
 
         this.logger.warn('Publish attempt failed, retrying', { error, exchange, routingKey, attempt: attempts, maxAttempts, retryDelayMs: retryDelay })
 
-        await this.sleep(retryDelay)
+        await untilAborted(this.sleep(retryDelay), signal)
       }
     }
   }

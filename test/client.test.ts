@@ -444,6 +444,65 @@ describe('RabbitMQClient', () => {
       })
     })
 
+    describe('signal', () => {
+      it('should not send once aborted', async () => {
+        const reason = new Error('too late')
+
+        await expect(
+          client.publish('ex', 'key', { foo: 'bar' }, { signal: AbortSignal.abort(reason) }),
+        ).rejects.toBe(reason)
+
+        expect(mockChannel.publish).not.toHaveBeenCalled()
+      })
+
+      it('should stop waiting for a reconnect and never send after it', async () => {
+        vi.mocked(amqp.connect).mockRejectedValue(new Error('down'))
+        mockConnection.on.mock.calls.find(([event]) => event === 'close')?.[1]()
+        const controller = new AbortController()
+
+        const assertion = expect(
+          client.publish('ex', 'key', { foo: 'bar' }, { signal: controller.signal }),
+        ).rejects.toThrow(/aborted/)
+        await vi.advanceTimersByTimeAsync(100)
+        controller.abort()
+        await assertion
+
+        vi.mocked(amqp.connect).mockResolvedValue(mockConnection as unknown as Connection)
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(client.isConnected()).toBe(true)
+        expect(mockChannel.publish).not.toHaveBeenCalled()
+      })
+
+      it('should stop waiting for the confirm without reconnecting', async () => {
+        mockChannel.waitForConfirms.mockReturnValue(new Promise<void>(() => undefined))
+        const controller = new AbortController()
+
+        const publishing = client.publish('ex', 'key', { foo: 'bar' }, { signal: controller.signal })
+        await vi.advanceTimersByTimeAsync(0)
+        controller.abort()
+
+        await expect(publishing).rejects.toThrow(/aborted/)
+        expect(mockChannel.publish).toHaveBeenCalledOnce()
+        expect(client.isConnected()).toBe(true)
+        expect(vi.mocked(amqp.connect)).toHaveBeenCalledOnce()
+      })
+
+      it('should not retry once aborted during the backoff', async () => {
+        mockChannel.waitForConfirms.mockRejectedValueOnce(new Error('confirm failed'))
+        const controller = new AbortController()
+
+        const assertion = expect(
+          client.publish('ex', 'key', { foo: 'bar' }, { signal: controller.signal }),
+        ).rejects.toThrow(/aborted/)
+        await vi.advanceTimersByTimeAsync(0)
+        controller.abort()
+        await assertion
+        await vi.advanceTimersByTimeAsync(1000)
+
+        expect(mockChannel.publish).toHaveBeenCalledOnce()
+      })
+    })
+
     it('should retry with exponential backoff on failure', async () => {
       mockChannel.waitForConfirms
         .mockRejectedValueOnce(new Error('confirm failed'))
