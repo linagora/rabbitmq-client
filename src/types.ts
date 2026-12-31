@@ -110,6 +110,12 @@ export interface RabbitMQClientOptions {
   logger?: ILogger
   /** Timeout in ms to wait for in-flight messages during close (default: 5000) */
   closeTimeout?: number
+  /**
+   * Check that the exchanges `publish` sends to exist instead of declaring
+   * them, so an account without the configure permission can publish: `true`
+   * for all of them, or a list of names. Publishing fails when one is missing.
+   */
+  passiveExchanges?: boolean | string[]
   /** Observability hooks for metrics and monitoring */
   hooks?: RabbitMQHooks
 }

@@ -40,6 +40,7 @@ Only `url` is required. Everything else has defaults.
 | `prefetch` | `10` | Channel prefetch: how many messages the broker delivers into consumer memory before waiting for acks |
 | `concurrency` | = `prefetch` | How many handlers run at once per subscription. Prefetch buffers messages in memory; concurrency bounds how many are processed simultaneously. Only throttles when set below `prefetch` (the broker never delivers more than `prefetch` unacked at a time); `0` means no limit. Override per queue via `subscribe(..., { concurrency })` |
 | `closeTimeout` | `5000` | Milliseconds to wait for in-flight messages when closing |
+| `passiveExchanges` | `false` | Exchanges `publish` checks instead of declaring (see [Publishing](#publishing)) |
 | `logger` | console (warn/error) | Any `ILogger` (`console`, Winston, pino, Bunyan). Omitted: logs warn/error to the console, stays quiet otherwise. Pass `silentLogger` for no output. |
 | `hooks` | -- | Observability callbacks (see [Hooks](#hooks)) |
 
@@ -66,6 +67,14 @@ await client.publish('auth', 'user.created', { userId: '123' }, {
 // Connected as amqp://tasks:secret@rabbitmq:5672
 await client.publish('activity', 'task.created', { taskId: '42' }, { userId: 'tasks' })
 ```
+
+`publish` declares the exchange it sends to, which needs the configure permission on it. To publish with an account that only has write, set `passiveExchanges` on the client: the client then checks that the exchange exists, once per connection. When the broker says the exchange is missing or not allowed, `publish` rejects at once with `PassiveExchangeError`, without retrying or reconnecting. A connection lost during the check is retried as usual. Pass `true` for every exchange, or a list of names to check those and declare the rest:
+
+```typescript
+const client = new RabbitMQClient({ url, passiveExchanges: ['activity'] })
+```
+
+Publishing and subscribing share the cache of the exchanges known on a connection. An exchange checked first is not declared again by a later `subscribe` without `passiveExchanges`, so its type and durability are not compared. An exchange deleted while in the cache makes the broker close the channel at the next publish, and the client reconnects and checks it again.
 
 To reach one queue directly, publish to the default exchange (`''`) with the queue name as the routing key. The client does not declare the default exchange, since it always exists.
 

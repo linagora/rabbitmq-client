@@ -42,7 +42,7 @@ vi.mock('amqplib', () => ({
 }))
 
 import amqp from 'amqplib'
-import { DeadLetterError, RabbitMQClient, UnroutableMessageError } from '../src/client.js'
+import { DeadLetterError, PassiveExchangeError, RabbitMQClient, UnroutableMessageError } from '../src/client.js'
 import { silentLogger } from '../src/logger.js'
 
 const baseOptions = {
@@ -1303,6 +1303,90 @@ describe('RabbitMQClient', () => {
         (call: unknown[]) => call[0] === 'ex',
       )
       expect(assertCalls).toHaveLength(1)
+    })
+
+    it('should check a passive exchange once instead of declaring it', async () => {
+      const c = new RabbitMQClient({ ...baseOptions, passiveExchanges: true })
+      await c.init()
+
+      await c.publish('activity', 'key', { msg: 1 })
+      await c.publish('activity', 'key', { msg: 2 })
+
+      expect(mockProbeChannel.checkExchange).toHaveBeenCalledOnce()
+      expect(mockProbeChannel.checkExchange).toHaveBeenCalledWith('activity')
+      expect(mockChannel.assertExchange).not.toHaveBeenCalled()
+      expect(mockChannel.publish).toHaveBeenCalledTimes(2)
+    })
+
+    it('should check only the listed exchanges and declare the others', async () => {
+      const c = new RabbitMQClient({ ...baseOptions, passiveExchanges: ['activity'] })
+      await c.init()
+
+      await c.publish('activity', 'key', { msg: 1 })
+      await c.publish('own', 'key', { msg: 2 })
+
+      expect(mockProbeChannel.checkExchange).toHaveBeenCalledWith('activity')
+      expect(mockProbeChannel.checkExchange).not.toHaveBeenCalledWith('own')
+      expect(mockChannel.assertExchange).toHaveBeenCalledWith('own', 'topic', { durable: true })
+      expect(mockChannel.assertExchange).not.toHaveBeenCalledWith('activity', 'topic', { durable: true })
+    })
+
+    it.each([
+      [404, 'NOT_FOUND - no exchange'],
+      [403, 'ACCESS_REFUSED - access to exchange'],
+    ])('should refuse at once a passive exchange the broker answers %i for, and keep the connection', async (code, text) => {
+      const c = new RabbitMQClient({ ...baseOptions, passiveExchanges: true })
+      await c.init()
+      await c.subscribe('space', 'key', 'queue', vi.fn().mockResolvedValue(undefined))
+      vi.mocked(amqp.connect).mockClear()
+      mockChannel.consume.mockClear()
+      mockProbeChannel.checkExchange.mockRejectedValueOnce(Object.assign(new Error(text), { code }))
+
+      const failed = c.publish('activity', 'key', { msg: 1 })
+      await expect(failed).rejects.toBeInstanceOf(PassiveExchangeError)
+      await expect(failed).rejects.toThrow(text)
+      expect(mockProbeChannel.checkExchange).toHaveBeenCalledOnce()
+      expect(mockChannel.publish).not.toHaveBeenCalled()
+      expect(mockChannel.close).not.toHaveBeenCalled()
+      expect(mockConnection.close).not.toHaveBeenCalled()
+      expect(vi.mocked(amqp.connect)).not.toHaveBeenCalled()
+      expect(mockChannel.consume).not.toHaveBeenCalled()
+
+      await c.publish('activity', 'key', { msg: 2 })
+      expect(mockProbeChannel.checkExchange).toHaveBeenCalledTimes(2)
+      expect(mockChannel.publish).toHaveBeenCalledOnce()
+      expect(vi.mocked(amqp.connect)).not.toHaveBeenCalled()
+    })
+
+    it('should retry a publish whose passive check the connection dropped', async () => {
+      const c = new RabbitMQClient({ ...baseOptions, passiveExchanges: true })
+      await c.init()
+      mockProbeChannel.checkExchange.mockRejectedValueOnce(new Error('Connection closed'))
+
+      const published = c.publish('activity', 'key', { msg: 1 })
+      await vi.advanceTimersByTimeAsync(200)
+      await published
+
+      expect(mockProbeChannel.checkExchange).toHaveBeenCalledTimes(2)
+      expect(mockChannel.publish).toHaveBeenCalledOnce()
+      expect(mockChannel.assertExchange).not.toHaveBeenCalled()
+    })
+
+    it('should check a passive exchange again, never declare it, after a reconnection', async () => {
+      const c = new RabbitMQClient({ ...baseOptions, passiveExchanges: true })
+      await c.init()
+      await c.publish('activity', 'key', { msg: 1 })
+
+      const closeHandler = mockConnection.on.mock.calls.findLast(
+        (call: unknown[]) => call[0] === 'close',
+      )![1] as () => void
+      closeHandler()
+      await vi.advanceTimersByTimeAsync(200)
+      await c.publish('activity', 'key', { msg: 2 })
+
+      expect(mockProbeChannel.checkExchange).toHaveBeenCalledTimes(2)
+      expect(mockChannel.assertExchange).not.toHaveBeenCalledWith('activity', 'topic', { durable: true })
+      expect(mockChannel.publish).toHaveBeenCalledTimes(2)
     })
   })
 

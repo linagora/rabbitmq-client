@@ -31,6 +31,10 @@ function rejecting(options: SubscribeOptions | undefined): string {
   return options?.exclusive ? 'dropping it' : 'sending to DLQ'
 }
 
+function isPassive(passive: boolean | string[] | undefined, exchange: string): boolean {
+  return passive === true || (Array.isArray(passive) && passive.includes(exchange))
+}
+
 function backoff(baseDelay: number, attempt: number, maxDelay: number): number {
   return Math.min(baseDelay * Math.pow(2, attempt - 1), maxDelay)
 }
@@ -43,6 +47,17 @@ export class UnroutableMessageError extends Error {
   ) {
     super(`No queue is bound to receive ${exchange || '(default exchange)'}/${routingKey}`)
     this.name = 'UnroutableMessageError'
+  }
+}
+
+/** A `passiveExchanges` exchange the broker says is missing, or that the account may not use. */
+export class PassiveExchangeError extends Error {
+  constructor(
+    readonly exchange: string,
+    cause: Error,
+  ) {
+    super(`Exchange ${exchange} cannot be published to: ${cause.message}`, { cause })
+    this.name = 'PassiveExchangeError'
   }
 }
 
@@ -106,6 +121,7 @@ export class RabbitMQClient {
       // (including an unlimited `prefetch: 0`) means "no concurrency limit".
       concurrency: options.concurrency ?? options.prefetch ?? DEFAULTS.prefetch,
       closeTimeout: options.closeTimeout ?? DEFAULTS.closeTimeout,
+      passiveExchanges: options.passiveExchanges ?? false,
     }
     this.logger = forLibraryCalls(options.logger ?? defaultLogger)
     this.hooks = options.hooks ?? {}
@@ -265,6 +281,15 @@ export class RabbitMQClient {
           throw new Error('Channel not available')
         }
 
+        if (exchange !== '' && isPassive(this.options.passiveExchanges, exchange) && !this.assertedExchanges.has(exchange)) {
+          await this.checkExchanges([exchange]).catch((error: unknown) => {
+            // NOT_FOUND or ACCESS_REFUSED: the broker answered. Anything else may be a dropped connection.
+            const code = (error as { code?: unknown } | null)?.code
+            throw code === 404 || code === 403 ? new PassiveExchangeError(exchange, error as Error) : error
+          })
+          this.assertedExchanges.add(exchange)
+        }
+
         // The default exchange ('') always exists and the broker refuses to
         // declare it, so publishing straight to a queue skips the assertion.
         if (exchange !== '' && !this.assertedExchanges.has(exchange)) {
@@ -323,6 +348,10 @@ export class RabbitMQClient {
         // The broker answered, and the same routing would fail the same way.
         if (error instanceof UnroutableMessageError) {
           this.logger.warn('Published message was unroutable', { exchange, routingKey })
+          throw error
+        }
+        if (error instanceof PassiveExchangeError) {
+          this.logger.warn('Passive exchange refused', { error, exchange, routingKey })
           throw error
         }
 
@@ -561,13 +590,12 @@ export class RabbitMQClient {
     }
 
     const passive = options?.passiveExchanges
-    const isPassive = (name: string) => passive === true || (Array.isArray(passive) && passive.includes(name))
     const missing = [...new Set(bindings.map((b) => b.exchange))].filter((name) => !this.assertedExchanges.has(name))
-    const toCheck = missing.filter(isPassive)
+    const toCheck = missing.filter((name) => isPassive(passive, name))
     if (toCheck.length > 0) {
       await this.checkExchanges(toCheck)
     }
-    for (const name of missing.filter((name) => !isPassive(name))) {
+    for (const name of missing.filter((name) => !isPassive(passive, name))) {
       await channel.assertExchange(name, 'topic', { durable: true })
     }
     for (const name of missing) this.assertedExchanges.add(name)

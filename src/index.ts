@@ -1,4 +1,4 @@
-export { DeadLetterError, RabbitMQClient, UnroutableMessageError } from './client.js'
+export { DeadLetterError, PassiveExchangeError, RabbitMQClient, UnroutableMessageError } from './client.js'
 export { defaultLogger, silentLogger } from './logger.js'
 export type {
   ILogger,
